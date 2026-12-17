@@ -1,0 +1,120 @@
+"""Tests for step 2 (src/model.py).   .venv\\Scripts\\python tests/test_step2.py
+
+Tests run in order and stop at the first failure, so you can build one piece at a time.
+"""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+os.chdir(ROOT)
+
+import torch
+
+import model
+
+
+def test_rmsnorm():
+    norm = model.RMSNorm(4)
+    assert [n for n, _ in norm.named_parameters()] == ["g"], "one learned parameter, called g"
+    assert torch.equal(norm.g, torch.ones(4)), "g starts as all ones"
+
+    got = norm(torch.tensor([3.0, 4.0, 0.0, 0.0]))
+    assert torch.allclose(got, torch.tensor([1.2, 1.6, 0.0, 0.0]), atol=1e-4), got
+
+    # each vector on the last axis is normalized on its own
+    x = torch.tensor([[3.0, 4.0, 0.0, 0.0], [30.0, 40.0, 0.0, 0.0]])
+    got = norm(x)
+    assert got.shape == (2, 4), got.shape
+    assert torch.allclose(got[0], got[1], atol=1e-4), got
+
+    with torch.no_grad():
+        norm.g.fill_(2.0)
+    assert torch.allclose(norm(x)[0], torch.tensor([2.4, 3.2, 0.0, 0.0]), atol=1e-4), "multiply by g"
+
+    assert torch.isfinite(norm(torch.zeros(4))).all(), "all-zero input must not give nan"
+
+
+def test_attention():
+    torch.manual_seed(0)
+    d, heads = 8, 2
+    att = model.Attention(d, heads)
+    shapes = {n: tuple(p.shape) for n, p in att.named_parameters()}
+    assert shapes == {"qkv.weight": (3 * d, d), "proj.weight": (d, d)}, shapes
+
+    x = torch.randn(2, 5, d)
+    got = att(x)
+    assert got.shape == x.shape, got.shape
+
+    # causal: changing a later token must not change earlier outputs
+    x2 = x.clone()
+    x2[:, 3:] = torch.randn(2, 2, d)
+    assert torch.allclose(att(x2)[:, :3], got[:, :3], atol=1e-5), "a token can see the future"
+
+    # same numbers as PyTorch's own attention when both use your weights
+    ref = torch.nn.MultiheadAttention(d, heads, bias=False, batch_first=True)
+    with torch.no_grad():
+        ref.in_proj_weight.copy_(att.qkv.weight)
+        ref.out_proj.weight.copy_(att.proj.weight)
+    mask = torch.ones(5, 5, dtype=torch.bool).triu(1)
+    want = ref(x, x, x, attn_mask=mask, need_weights=False)[0]
+    assert torch.allclose(got, want, atol=1e-5), "output differs from PyTorch attention"
+
+
+def test_mlp():
+    d = 8
+    mlp = model.MLP(d)
+    shapes = {n: tuple(p.shape) for n, p in mlp.named_parameters()}
+    assert shapes == {"fc1.weight": (4 * d, d), "fc2.weight": (d, 4 * d)}, shapes
+    assert mlp(torch.randn(2, 5, d)).shape == (2, 5, d)
+
+    # width 1, so the numbers can be checked by hand: x=1 -> *2 -> gelu -> *3
+    tiny = model.MLP(1, mult=1)
+    with torch.no_grad():
+        tiny.fc1.weight.fill_(2.0)
+        tiny.fc2.weight.fill_(3.0)
+    got = tiny(torch.tensor([[1.0]])).item()
+    assert abs(got - 5.8638) < 1e-4, f"{got} (expected 5.8638: gelu with approximate='tanh')"
+
+
+def test_block():
+    torch.manual_seed(0)
+    blk = model.Block(8, 2)
+    x = torch.randn(2, 5, 8)
+    assert blk(x).shape == x.shape
+    assert not torch.allclose(blk(x), x), "block does nothing"
+
+    # residual connections: if every weight matrix is zero, the block must return x unchanged
+    with torch.no_grad():
+        for p in blk.parameters():
+            if p.ndim == 2:
+                p.zero_()
+    assert torch.allclose(blk(x), x, atol=1e-6), "x + attention(...) and x + mlp(...): keep the original x"
+
+
+def test_gpt():
+    torch.manual_seed(0)
+    vocab, ctx, d, layers, heads = 512, 128, 64, 4, 4
+    gpt = model.GPT(vocab, ctx, d, layers, heads)
+    n = sum(p.numel() for p in gpt.parameters())
+    assert n == 238_144, f"{n} parameters, expected 238144 (tied embedding: no separate output matrix)"
+
+    idx = torch.randint(0, vocab, (2, 7))
+    logits = gpt(idx)
+    assert logits.shape == (2, 7, vocab), logits.shape
+
+    # untrained: should be close to a uniform guess, loss = ln(512) = 6.24
+    loss = torch.nn.functional.cross_entropy(logits.reshape(-1, vocab), idx.reshape(-1))
+    assert 6.0 < loss.item() < 6.6, f"initial loss {loss.item():.2f}; scale your initial weights down (std 0.02)"
+
+    # causal through the whole model
+    idx2 = idx.clone()
+    idx2[:, 5:] = torch.randint(0, vocab, (2, 2))
+    assert torch.allclose(gpt(idx2)[:, :5], logits[:, :5], atol=1e-5), "a token can see the future"
+
+
+if __name__ == "__main__":
+    for test in (test_rmsnorm, test_attention, test_mlp, test_block, test_gpt):
+        print(test.__name__)
+        test()
+        print("  PASS")

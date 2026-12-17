@@ -120,37 +120,41 @@ def train_bpe(stories: list[str], vocab_size: int) -> "BPETokenizer":
     Returns:
         A BPETokenizer built from the learned vocabulary and merges."""
 
+    # id -> text.  vocab[2]=" "  vocab[86]="t"   len = 97
     vocab = [EOT, "\n"] + [chr(c) for c in range(32, 127)]
+
+    # text -> id.  {" ": 2, "a": 67, ..., "t": 86}
     char_to_id = {}
     for i, ch in enumerate(vocab):
         char_to_id[ch] = i
 
+    # split_words("the cat the") -> ["the", " cat", " the"]
+    # {"the": 1, " cat": 1, " the": 1}       "the" and " the" are different words
     counter = Counter()
     for story in stories:
         counter.update(split_words(story))
 
+    # {(86,74,71): 1,  (2,69,67,86): 1,  (2,86,74,71): 1}
     words = {}
     for word, cnt in counter.items():
-        key = tuple(char_to_id[ch] for ch in word)
+        key = tuple(char_to_id[ch] for ch in word) # "the" -> (86, 74, 71)
         words[key] = cnt
 
-    merges = {}
+    merges = {}                                    # what we learn
 
-    while len(vocab) < vocab_size:
-        counts = get_pair_counts(words)
-        if not counts:
+    while len(vocab) < vocab_size:                          # 97 < 100, so 3 rounds
+        counts = get_pair_counts(words)                     # count neighbouring pairs
+        if not counts:                                      # nothing left to merge
             break
 
-        best = max(counts, key=lambda pair: counts[pair])
-        new_id = len(vocab)
-
-        merges[best] = new_id
-
+        best = max(counts, key=lambda pair: counts[pair])   # most frequent pair
+        new_id = len(vocab)                                 # next free id
+        merges[best] = new_id                               # remember the rule
         left, right = best
-        vocab.append(vocab[left] + vocab[right])
+        vocab.append(vocab[left] + vocab[right])            # text of the new token
 
         new_words = {}
-        for word, cnt in words.items():
+        for word, cnt in words.items():                     # rewrite every word
             new_key = merge_pair(word, best, new_id)
             new_words[new_key] = cnt
         words = new_words
