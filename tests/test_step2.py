@@ -113,8 +113,26 @@ def test_gpt():
     assert torch.allclose(gpt(idx2)[:, :5], logits[:, :5], atol=1e-5), "a token can see the future"
 
 
+def test_get_batch():
+    import numpy as np
+    import train
+
+    data = np.arange(1000, dtype=np.uint16)          # token i has id i, so the answers are easy to see
+    x, y = train.get_batch(data, batch_size=4, ctx=16, device="cpu")
+    assert x.shape == y.shape == (4, 16), (x.shape, y.shape)
+    assert x.dtype == y.dtype == torch.int64, "ids must be int64 so they can index the embedding table"
+    assert torch.equal(x + 1, y), "y must be x shifted by one token"
+    assert torch.equal(x[:, 1:] - x[:, :-1], torch.ones(4, 15, dtype=torch.int64)), "x must be consecutive tokens"
+    assert x.max() < 1000 and y.max() < 1000, "window ran past the end of the data"
+    starts = {train.get_batch(data, 1, 16, "cpu")[0][0, 0].item() for _ in range(30)}
+    assert len(starts) > 5, "windows must start at random positions"
+    # the last possible window must work too
+    last = {train.get_batch(np.arange(20, dtype=np.uint16), 1, 16, "cpu")[1][0, -1].item() for _ in range(200)}
+    assert max(last) == 19, "the final token of the data is never used as a target"
+
+
 if __name__ == "__main__":
-    for test in (test_rmsnorm, test_attention, test_mlp, test_block, test_gpt):
+    for test in (test_rmsnorm, test_attention, test_mlp, test_block, test_gpt, test_get_batch):
         print(test.__name__)
         test()
         print("  PASS")

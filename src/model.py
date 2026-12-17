@@ -206,6 +206,29 @@ class GPT(nn.Module):
         self.blocks = nn.ModuleList([Block(d, n_heads) for _ in range(n_layers)])
         self.norm = RMSNorm(d)
     
+    def forward(self, idx: torch.Tensor) -> torch.Tensor:
+        """Computes next-token logits for every position.
+
+        Args:
+            idx: Token ids of shape (B, T), with T <= ctx.
+
+        Returns:
+            Logits of shape (B, T, vocab). Entry [b, t] scores every possible
+            token that could come after position t. Position t only sees
+            tokens 0..t.
+        """
+
+        B, T = idx.shape           # unpack token ids
+        x = self.tok_emb[idx]      # B, T, d
+        x = x + self.pos_emb[:T]   # add positional info
+
+        for block in self.blocks:  # run through every block
+            x = block(x)
+
+        x = self.norm(x)           # final norm
+
+        return x @ self.tok_emb.T  # (B, T, d) @ (d, vocab) -> (B, T, vocab)
+
 
 if __name__ == "__main__":
     att = Attention(512, 2)
