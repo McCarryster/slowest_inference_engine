@@ -2,7 +2,6 @@ from typing import Any
 import torch, torch.nn as nn, torch.nn.functional as F
 
 
-
 class RMSNorm(nn.Module):
     """Root-mean-square normalization with a learned per-feature gain.
 
