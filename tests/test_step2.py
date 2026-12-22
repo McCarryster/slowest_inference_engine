@@ -131,8 +131,24 @@ def test_get_batch():
     assert max(last) == 19, "the final token of the data is never used as a target"
 
 
+def test_compute_loss():
+    import math
+    import train
+
+    y = torch.tensor([[1, 2, 3], [4, 0, 1]])
+
+    # a model that knows nothing: all scores equal -> loss = ln(vocab)
+    got = train.compute_loss(lambda x: torch.zeros(2, 3, 5), y, y)
+    assert got.ndim == 0, "the loss is a single number"
+    assert abs(got.item() - math.log(5)) < 1e-5, got.item()
+
+    # a model that is certain and right -> loss = 0
+    right = torch.nn.functional.one_hot(y, 5).float() * 100
+    assert train.compute_loss(lambda x: right, y, y).item() < 1e-5
+
+
 if __name__ == "__main__":
-    for test in (test_rmsnorm, test_attention, test_mlp, test_block, test_gpt, test_get_batch):
+    for test in (test_rmsnorm, test_attention, test_mlp, test_block, test_gpt, test_get_batch, test_compute_loss):
         print(test.__name__)
         test()
         print("  PASS")
