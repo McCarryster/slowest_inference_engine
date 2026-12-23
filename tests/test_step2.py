@@ -147,8 +147,40 @@ def test_compute_loss():
     assert train.compute_loss(lambda x: right, y, y).item() < 1e-5
 
 
+def test_lr_at():
+    import train
+
+    lr = train.lr_at
+    assert lr(0, 1000) == 0.0, "warm-up starts at 0"
+    assert abs(lr(150, 10**6) - 1.5e-3) < 1e-6, "halfway through warm-up: about half of max_lr"
+    assert abs(lr(300, 10**6) - 3e-3) < 1e-5, "end of warm-up: max_lr"
+    assert abs(lr(5000, 10000) - 0.55 * 3e-3) < 1e-9, "halfway through training: 0.55 * max_lr"
+    assert abs(lr(10000, 10000) - 0.1 * 3e-3) < 1e-9, "the end: 10% of max_lr"
+    rates = [lr(s, 10000) for s in range(300, 10001, 100)]
+    assert all(a >= b for a, b in zip(rates, rates[1:])), "must only go down after warm-up"
+
+
+def test_evaluate():
+    import math
+    import numpy as np
+    import train
+
+    valid = np.arange(1001, dtype=np.uint16) % 512         # 1001 fake tokens
+    uniform = lambda x: torch.zeros(*x.shape, 512)          # knows nothing: every score equal
+    nll, bpc = train.evaluate(uniform, valid, 2002, 10, "cpu")
+    assert abs(nll - math.log(512)) < 1e-4, f"nll {nll}, expected ln(512) = 6.238"
+    # 2002 characters over 1001 tokens = 2 chars per token; 9 bits per token / 2 = 4.5 bits per char
+    assert abs(bpc - 4.5) < 1e-3, f"bpc {bpc}, expected 4.5"
+
+    # a model that is always right: loss 0, whatever the batch size
+    def oracle(x):
+        return torch.nn.functional.one_hot((x + 1) % 512, 512).float() * 100
+    nll, bpc = train.evaluate(oracle, valid, 2002, 10, "cpu", batch=3)
+    assert nll < 1e-4 and bpc < 1e-4, (nll, bpc)
+
+
 if __name__ == "__main__":
-    for test in (test_rmsnorm, test_attention, test_mlp, test_block, test_gpt, test_get_batch, test_compute_loss):
+    for test in (test_rmsnorm, test_attention, test_mlp, test_block, test_gpt, test_get_batch, test_compute_loss, test_lr_at, test_evaluate):
         print(test.__name__)
         test()
         print("  PASS")
